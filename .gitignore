@@ -1,0 +1,5 @@
+/bin/
+/cmd/pg-init/dbenv
+/coverage.out
+*.test
+*.prof

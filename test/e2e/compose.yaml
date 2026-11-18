@@ -1,0 +1,56 @@
+name: db-init-e2e
+
+# Test-only credentials. Never reuse outside e2e.
+x-postgres-env: &postgres-env
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  POSTGRES_DB: postgres
+
+x-postgres-healthcheck: &postgres-healthcheck
+  test:
+    - CMD-SHELL
+    - pg_isready -U postgres -d postgres && psql -U postgres -d postgres -tAc "SELECT 1 FROM pg_extension WHERE extname = 'vector'" | grep -q 1
+  interval: 2s
+  timeout: 3s
+  retries: 30
+  start_period: 10s
+
+services:
+  pg17:
+    image: pgvector/pgvector:pg17
+    container_name: db-init-e2e-pg17
+    environment: *postgres-env
+    ports:
+      - "127.0.0.1:15417:5432"
+    volumes:
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck: *postgres-healthcheck
+
+  pg18:
+    image: pgvector/pgvector:pg18
+    container_name: db-init-e2e-pg18
+    environment: *postgres-env
+    ports:
+      - "127.0.0.1:15418:5432"
+    volumes:
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck: *postgres-healthcheck
+
+  # pgvector/pgvector has no pg19 tag yet (latest is pg18), so build it from
+  # source against the PostgreSQL 19 RC image used for e2e.
+  pg19:
+    build:
+      context: ./pg19
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        http_proxy: ${http_proxy:-}
+        https_proxy: ${https_proxy:-}
+    image: db-init-e2e/pgvector:pg19
+    container_name: db-init-e2e-pg19
+    environment: *postgres-env
+    ports:
+      - "127.0.0.1:15419:5432"
+    volumes:
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck: *postgres-healthcheck

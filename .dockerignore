@@ -1,0 +1,52 @@
+# Version control data
+.git
+.gitignore
+.gitattributes
+
+# Local build output and test artifacts
+bin/
+dist/
+tmp/
+coverage.out
+coverage.html
+*.test
+*.prof
+*.log
+
+# dbenv is generated into the pg-init package by the build stage. A local copy
+# must never shadow or replace it.
+cmd/pg-init/dbenv
+/dbenv
+/pg-init
+/pg-proxy
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+secrets/
+secret/
+
+# Files not needed to compile the images
+.github/
+docs/
+test/
+CONTEXT.md
+*.md
+**/*.md
+
+# Editor and OS metadata
+.idea/
+.vscode/
+.DS_Store
+.dockerignore
+Dockerfile
+compose.yaml
+compose.yml
+docker-compose.yaml
+docker-compose.yml
