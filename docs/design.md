@@ -14,6 +14,8 @@ The release produces two independent images. The `pg-init` image contains only `
 
 Command-line flags override environment variables, which override defaults. Repeated `--env-template` flags replace all `ENV_TEMPLATE_*` values. Both commands require `UPSTREAM` and `DATABASE`.
 
+One resolved configuration module owns common parsing semantics for the two command adapters. Common environment values are trimmed and empty values count as unset. Wait durations accept non-negative fractional seconds; zero selects the default. Version and extension flags are repeatable, replace environment values on first use, and append thereafter. Explicit empty flags still override their environment values.
+
 Common defaults:
 
 - `USERNAME = DATABASE`
@@ -53,7 +55,7 @@ Never drop existing databases, roles, or objects. Quote PostgreSQL identifiers; 
 
 ## Credential rendering
 
-Templates use Go template syntax with the seven function-style variables shown in CONTEXT.md, for example `{{UserName}}`. Parse the AST before Initialization to determine which roles are needed. Unknown variables and malformed `NAME=TEMPLATE` values are configuration errors.
+Templates use Go template syntax with the seven function-style variables shown in CONTEXT.md, for example `{{UserName}}`. One preparation step parses and validates the AST, retains the compiled templates, and determines which roles are needed before Initialization. Rendering consumes only this prepared result; callers cannot bypass preparation through the normal interface. Unknown variables and malformed `NAME=TEMPLATE` values are configuration errors.
 
 With no templates, render one `DB_URL` containing a standard PostgreSQL URL for the read-write role. Write outputs atomically:
 
@@ -75,7 +77,7 @@ Track live upstream connections so PostgreSQL CancelRequest packets cancel the c
 
 Use a single module, minimal `main` packages, and focused `internal` packages. Use `pgx/v5` for PostgreSQL, the standard library for CLI parsing and templates, and manual constructor wiring without a DI framework.
 
-Unit tests run with `go test -race ./...`. Real PostgreSQL tests live under `test/e2e` and are excluded from GitHub Actions. Compose provides PostgreSQL 17, 18, and 19 with pgvector.
+Unit tests run with `go test -race ./...`. Connection-level proxy tests cross the same `NewServer` / `Listen` / `Serve` interface as the production caller, using real loopback listeners and a shared fake Upstream; private codec tests remain for malformed packets and other local rules. Real PostgreSQL tests live under `test/e2e` and are excluded from GitHub Actions. Compose provides PostgreSQL 17, 18, and 19 with pgvector.
 
 ## Release
 

@@ -714,7 +714,9 @@ func TestMismatchFailsFast(t *testing.T) {
 
 	t.Run("version", func(t *testing.T) {
 		database := uniqueDatabase(t, srv, "badversion")
-		args := append(standardInitArgs(srv, database, t.TempDir()), "--expected-versions", "99")
+		bare := srv
+		bare.expectedVersion = ""
+		args := append(standardInitArgs(bare, database, t.TempDir()), "--expected-versions", "99")
 		stdout, stderr, code, elapsed := runCommand(t, binPath(t, "pg-init"), commandEnv(), args...)
 		if code == 0 {
 			t.Fatalf("pg-init unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", stdout, stderr)

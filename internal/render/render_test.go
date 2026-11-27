@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -50,7 +51,7 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
-func TestAnalyzeRequirements(t *testing.T) {
+func TestPrepareRequirements(t *testing.T) {
 	tests := []struct {
 		name   string
 		source string
@@ -66,18 +67,18 @@ func TestAnalyzeRequirements(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := Analyze([]Template{{Name: "X", Source: test.source}})
+			prepared, err := Prepare([]Template{{Name: "X", Source: test.source}})
 			if err != nil {
-				t.Fatalf("Analyze: %v", err)
+				t.Fatalf("Prepare: %v", err)
 			}
-			if got != test.want {
+			if got := prepared.Requirement(); got != test.want {
 				t.Fatalf("got %+v, want %+v", got, test.want)
 			}
 		})
 	}
 }
 
-func TestAnalyzeRejectsUnknownSyntax(t *testing.T) {
+func TestPrepareRejectsInvalidTemplates(t *testing.T) {
 	tests := []string{
 		"{{Nope}}",
 		"{{.UserName}}",
@@ -88,13 +89,33 @@ func TestAnalyzeRejectsUnknownSyntax(t *testing.T) {
 		"{{UserName",
 	}
 	for _, source := range tests {
-		if _, err := Analyze([]Template{{Name: "X", Source: source}}); err == nil {
-			t.Errorf("Analyze(%q) succeeded, want error", source)
+		prepared, err := Prepare([]Template{{Name: "X", Source: source}})
+		if err == nil {
+			t.Errorf("Prepare(%q) succeeded, want error", source)
+		}
+		if prepared != nil {
+			t.Errorf("Prepare(%q) returned a renderable result after failure", source)
 		}
 	}
 }
 
-func TestRender(t *testing.T) {
+func TestPrepareRejectsDuplicateNames(t *testing.T) {
+	prepared, err := Prepare([]Template{
+		{Name: "X", Source: "one"},
+		{Name: "X", Source: "two"},
+	})
+	if err == nil {
+		t.Fatal("Prepare succeeded, want duplicate name error")
+	}
+	if !strings.Contains(err.Error(), "duplicate template name") {
+		t.Fatalf("error = %q, want duplicate template name", err)
+	}
+	if prepared != nil {
+		t.Fatal("Prepare returned a renderable result after failure")
+	}
+}
+
+func TestPreparedRender(t *testing.T) {
 	values := Values{
 		UserName:   "app",
 		Password:   "secret",
@@ -104,10 +125,14 @@ func TestRender(t *testing.T) {
 		Port:       5433,
 		Database:   "mydb",
 	}
-	assignments, err := Render([]Template{
+	prepared, err := Prepare([]Template{
 		{Name: "B", Source: "{{RoUser}}:{{RoPassword}}"},
 		{Name: "A", Source: "postgres://{{UserName}}:{{Password}}@{{Host}}:{{Port}}/{{Database}}"},
-	}, values)
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	assignments, err := prepared.Render(values)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -120,9 +145,79 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestRenderRejectsUnknown(t *testing.T) {
-	if _, err := Render([]Template{{Name: "X", Source: "{{Nope}}"}}, Values{}); err == nil {
-		t.Fatal("Render accepted unknown variable")
+func TestPreparedRenderRebindsValues(t *testing.T) {
+	prepared, err := Prepare([]Template{{Name: "X", Source: "{{UserName}}/{{Password}}"}})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	for _, test := range []struct {
+		values Values
+		want   string
+	}{
+		{Values{UserName: "first", Password: "one"}, "first/one"},
+		{Values{UserName: "second", Password: "two"}, "second/two"},
+	} {
+		assignments, err := prepared.Render(test.values)
+		if err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		if len(assignments) != 1 || assignments[0].Value != test.want {
+			t.Fatalf("got %#v, want %q", assignments, test.want)
+		}
+	}
+}
+
+func TestPreparedRenderConcurrent(t *testing.T) {
+	prepared, err := Prepare([]Template{{Name: "X", Source: "{{UserName}}/{{Password}}"}})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			user := fmt.Sprintf("user%d", i)
+			assignments, err := prepared.Render(Values{UserName: user, Password: "secret"})
+			if err != nil {
+				t.Errorf("Render: %v", err)
+				return
+			}
+			want := user + "/secret"
+			if len(assignments) != 1 || assignments[0].Value != want {
+				t.Errorf("got %#v, want %q", assignments, want)
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestZeroPreparedCannotRender(t *testing.T) {
+	var zero Prepared
+	if _, err := zero.Render(Values{}); err == nil {
+		t.Fatal("zero Prepared rendered, want error")
+	}
+	var nilPrepared *Prepared
+	if _, err := nilPrepared.Render(Values{}); err == nil {
+		t.Fatal("nil Prepared rendered, want error")
+	}
+}
+
+func TestPrepareDefaultDBURL(t *testing.T) {
+	prepared, err := Prepare(nil)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if got := prepared.Requirement(); got != (Requirement{ReadWrite: true}) {
+		t.Fatalf("requirement = %+v, want read-write", got)
+	}
+	assignments, err := prepared.Render(Values{UserName: "u", Password: "p", Database: "d"})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	want := []Assignment{{Name: "DB_URL", Value: "postgres://u:p@localhost:5432/d"}}
+	if !reflect.DeepEqual(assignments, want) {
+		t.Fatalf("got %#v, want %#v", assignments, want)
 	}
 }
 

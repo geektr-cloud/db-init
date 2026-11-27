@@ -83,49 +83,90 @@ func FromEnv(environ []string, prefix string) ([]Template, error) {
 	return ParseTemplates(specs)
 }
 
-// Analyze parses every template, validates its syntax, executes it with empty
-// values, and reports which roles are referenced. All template errors are
-// therefore detected before Initialization connects to Upstream.
-func Analyze(templates []Template) (Requirement, error) {
-	var requirement Requirement
-	for _, tmpl := range templates {
+// Prepared is a validated set of Credential Templates. Prepare constructs it;
+// the zero value is not renderable, so callers cannot skip preparation.
+type Prepared struct {
+	compiled    []*template.Template
+	requirement Requirement
+	defaultURL  bool
+	ready       bool
+}
+
+// Prepare compiles every template, validates its syntax against the allowed
+// variables, executes it with empty values, and derives which roles are
+// referenced. With no templates it records the default DB_URL output, which
+// needs the read-write role. All template errors are therefore detected before
+// Initialization connects to Upstream, and the compiled templates are retained
+// for later rendering. A failed preparation returns no renderable result.
+func Prepare(templates []Template) (*Prepared, error) {
+	sorted := append([]Template(nil), templates...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+
+	prepared := &Prepared{
+		compiled:   make([]*template.Template, 0, len(sorted)),
+		defaultURL: len(sorted) == 0,
+	}
+	if prepared.defaultURL {
+		prepared.requirement.ReadWrite = true
+	}
+	seen := make(map[string]struct{}, len(sorted))
+	for _, tmpl := range sorted {
+		if _, exists := seen[tmpl.Name]; exists {
+			return nil, fmt.Errorf("duplicate template name %q", tmpl.Name)
+		}
+		seen[tmpl.Name] = struct{}{}
 		t, err := template.New(tmpl.Name).
 			Funcs(funcMap(Values{})).
 			Option("missingkey=error").
 			Parse(tmpl.Source)
 		if err != nil {
-			return Requirement{}, fmt.Errorf("template %q: %w", tmpl.Name, err)
+			return nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
 		}
-		if err := walk(t.Tree.Root, &requirement); err != nil {
-			return Requirement{}, fmt.Errorf("template %q: %w", tmpl.Name, err)
+		if err := walk(t.Tree.Root, &prepared.requirement); err != nil {
+			return nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
 		}
 		var discard strings.Builder
 		if err := t.Execute(&discard, nil); err != nil {
-			return Requirement{}, fmt.Errorf("template %q: %w", tmpl.Name, err)
+			return nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
 		}
+		prepared.compiled = append(prepared.compiled, t)
 	}
-	return requirement, nil
+	prepared.ready = true
+	return prepared, nil
 }
 
-// Render executes every template and returns sorted assignments.
-func Render(templates []Template, values Values) ([]Assignment, error) {
-	sorted := append([]Template(nil), templates...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+// Requirement reports which roles the prepared templates reference. The
+// default DB_URL output requires the read-write role.
+func (p *Prepared) Requirement() Requirement {
+	if p == nil {
+		return Requirement{}
+	}
+	return p.requirement
+}
 
-	assignments := make([]Assignment, 0, len(sorted))
-	for _, tmpl := range sorted {
-		t, err := template.New(tmpl.Name).
-			Funcs(funcMap(values)).
-			Option("missingkey=error").
-			Parse(tmpl.Source)
+// Render executes the prepared templates with values and returns sorted
+// assignments. Each template is cloned before its functions are rebound, so
+// rendering the same Prepared result concurrently never shares mutable
+// execution state.
+func (p *Prepared) Render(values Values) ([]Assignment, error) {
+	if p == nil || !p.ready {
+		return nil, fmt.Errorf("render: templates were not prepared")
+	}
+	if p.defaultURL {
+		return []Assignment{{Name: "DB_URL", Value: DBURL(values)}}, nil
+	}
+	assignments := make([]Assignment, 0, len(p.compiled))
+	for _, base := range p.compiled {
+		t, err := base.Clone()
 		if err != nil {
-			return nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
+			return nil, fmt.Errorf("template %q: %w", base.Name(), err)
 		}
+		t.Funcs(funcMap(values))
 		var b strings.Builder
 		if err := t.Execute(&b, nil); err != nil {
-			return nil, fmt.Errorf("template %q: %w", tmpl.Name, err)
+			return nil, fmt.Errorf("template %q: %w", base.Name(), err)
 		}
-		assignments = append(assignments, Assignment{Name: tmpl.Name, Value: b.String()})
+		assignments = append(assignments, Assignment{Name: base.Name(), Value: b.String()})
 	}
 	return assignments, nil
 }

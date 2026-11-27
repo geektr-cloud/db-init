@@ -11,11 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	defaultWaitPeriod  = time.Second
-	defaultWaitTimeout = 30 * time.Second
-)
-
 // Config configures Initialization.
 type Config struct {
 	Upstream           string
@@ -127,33 +122,33 @@ func (c Config) normalize() (Config, error) {
 		return Config{}, err
 	}
 
-	if c.Username == "" {
-		c.Username = c.Database
+	if c.NeedReadWrite {
+		if err := validateIdentifier("USERNAME", c.Username); err != nil {
+			return Config{}, err
+		}
+	} else if c.Username != "" {
+		if err := validateIdentifier("USERNAME", c.Username); err != nil {
+			return Config{}, err
+		}
 	}
-	if err := validateIdentifier("USERNAME", c.Username); err != nil {
-		return Config{}, err
-	}
-	if c.ROUsername == "" {
-		c.ROUsername = c.Username + "-ro"
-	}
-	if err := validateIdentifier("RO_USERNAME", c.ROUsername); err != nil {
-		return Config{}, err
+	if c.NeedReadOnly {
+		if err := validateIdentifier("RO_USERNAME", c.ROUsername); err != nil {
+			return Config{}, err
+		}
+	} else if c.ROUsername != "" {
+		if err := validateIdentifier("RO_USERNAME", c.ROUsername); err != nil {
+			return Config{}, err
+		}
 	}
 	if c.NeedReadWrite && c.NeedReadOnly && c.Username == c.ROUsername {
 		return Config{}, fmt.Errorf("USERNAME and RO_USERNAME must differ")
 	}
 
-	if c.WaitPeriod < 0 {
-		return Config{}, fmt.Errorf("WAIT_PERIOD must not be negative")
+	if c.WaitPeriod <= 0 {
+		return Config{}, fmt.Errorf("WAIT_PERIOD must be positive")
 	}
-	if c.WaitTimeout < 0 {
-		return Config{}, fmt.Errorf("WAIT_TIMEOUT must not be negative")
-	}
-	if c.WaitPeriod == 0 {
-		c.WaitPeriod = defaultWaitPeriod
-	}
-	if c.WaitTimeout == 0 {
-		c.WaitTimeout = defaultWaitTimeout
+	if c.WaitTimeout <= 0 {
+		return Config{}, fmt.Errorf("WAIT_TIMEOUT must be positive")
 	}
 	return c, nil
 }

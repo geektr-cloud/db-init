@@ -23,8 +23,8 @@ func parseArgs(t *testing.T, args, environ []string) config {
 
 func TestParseConfigDefaults(t *testing.T) {
 	cfg := parseArgs(t, []string{"--upstream", "postgres://u:p@localhost/db", "--database", "app"}, nil)
-	if cfg.waitPeriod != time.Second || cfg.waitTimeout != 30*time.Second {
-		t.Errorf("waits = %s/%s", cfg.waitPeriod, cfg.waitTimeout)
+	if cfg.Upstream != "postgres://u:p@localhost/db" || cfg.Database != "app" {
+		t.Errorf("upstream/database = %q/%q", cfg.Upstream, cfg.Database)
 	}
 	if cfg.outputDir != "/outputs" {
 		t.Errorf("outputDir = %q", cfg.outputDir)
@@ -39,35 +39,12 @@ func TestParseConfigDefaults(t *testing.T) {
 
 func TestParseConfigEnvironment(t *testing.T) {
 	environ := []string{
-		"UPSTREAM=postgres://env/db",
-		"DATABASE=envdb",
-		"USERNAME=envuser",
-		"RO_USERNAME=envro",
-		"WAIT_PERIOD_SECONDS=5",
-		"WAIT_TIMEOUT_SECONDS=6",
-		"EXPECTED_VERSIONS=16, 17.1",
-		"EXPECTED_EXTENSIONS=vector@0.8, pg_trgm",
 		"OUTPUT_DIR=/env-outputs",
 		"USE_DOT_ENV=false",
 		"USE_ENV_TOOL=false",
 		"USE_SCRIPT_ENV=true",
 	}
-	cfg := parseArgs(t, nil, environ)
-	if cfg.upstream != "postgres://env/db" || cfg.database != "envdb" {
-		t.Errorf("upstream/database = %q/%q", cfg.upstream, cfg.database)
-	}
-	if cfg.username != "envuser" || cfg.roUsername != "envro" {
-		t.Errorf("roles = %q/%q", cfg.username, cfg.roUsername)
-	}
-	if cfg.waitPeriod != 5*time.Second || cfg.waitTimeout != 6*time.Second {
-		t.Errorf("waits = %s/%s", cfg.waitPeriod, cfg.waitTimeout)
-	}
-	if !reflect.DeepEqual(cfg.expectedVersions, []string{"16", "17.1"}) {
-		t.Errorf("versions = %#v", cfg.expectedVersions)
-	}
-	if !reflect.DeepEqual(cfg.expectedExtensions, []string{"vector@0.8", "pg_trgm"}) {
-		t.Errorf("extensions = %#v", cfg.expectedExtensions)
-	}
+	cfg := parseArgs(t, []string{"--upstream", "postgres://env/db", "--database", "envdb"}, environ)
 	if cfg.outputDir != "/env-outputs" {
 		t.Errorf("outputDir = %q", cfg.outputDir)
 	}
@@ -78,34 +55,48 @@ func TestParseConfigEnvironment(t *testing.T) {
 
 func TestParseConfigFlagsOverrideEnvironment(t *testing.T) {
 	environ := []string{
-		"UPSTREAM=postgres://env/db",
-		"DATABASE=envdb",
-		"WAIT_PERIOD_SECONDS=5",
-		"WAIT_TIMEOUT_SECONDS=6",
+		"OUTPUT_DIR=/env-outputs",
 		"USE_DOT_ENV=false",
 		"USE_ENV_TOOL=false",
 	}
 	cfg := parseArgs(t, []string{
 		"--upstream", "postgres://flag/db",
 		"--database", "flagdb",
-		"--username", "flaguser",
-		"--ro-username", "flagro",
-		"--wait-period-seconds", "7",
-		"--wait-timeout-seconds", "8",
+		"--output-dir", "/flag-outputs",
 		"--use-dot-env=true",
 		"--use-env-tool=false",
 	}, environ)
-	if cfg.upstream != "postgres://flag/db" || cfg.database != "flagdb" {
-		t.Errorf("upstream/database = %q/%q", cfg.upstream, cfg.database)
-	}
-	if cfg.username != "flaguser" || cfg.roUsername != "flagro" {
-		t.Errorf("roles = %q/%q", cfg.username, cfg.roUsername)
-	}
-	if cfg.waitPeriod != 7*time.Second || cfg.waitTimeout != 8*time.Second {
-		t.Errorf("waits = %s/%s", cfg.waitPeriod, cfg.waitTimeout)
+	if cfg.outputDir != "/flag-outputs" {
+		t.Errorf("outputDir = %q", cfg.outputDir)
 	}
 	if !cfg.useDotEnv || cfg.useEnvTool {
 		t.Errorf("output selection = %v/%v", cfg.useDotEnv, cfg.useEnvTool)
+	}
+}
+
+func TestParseConfigCommonWiring(t *testing.T) {
+	cfg := parseArgs(t, []string{
+		"--upstream", "postgres://u:p@localhost/db",
+		"--database", "app",
+		"--username", "writer",
+		"--ro-username", "reader",
+		"--wait-period-seconds", "0.5",
+		"--wait-timeout-seconds", "2.5",
+		"--expected-versions", "16, 17.1",
+		"--expected-versions", "18",
+		"--expected-extensions", "vector@0.8",
+	}, []string{"EXPECTED_VERSIONS=15"})
+	if cfg.Username != "writer" || cfg.ROUsername != "reader" {
+		t.Errorf("roles = %q/%q", cfg.Username, cfg.ROUsername)
+	}
+	if cfg.WaitPeriod != 500*time.Millisecond || cfg.WaitTimeout != 2500*time.Millisecond {
+		t.Errorf("waits = %s/%s", cfg.WaitPeriod, cfg.WaitTimeout)
+	}
+	if !reflect.DeepEqual(cfg.ExpectedVersions, []string{"16", "17.1", "18"}) {
+		t.Errorf("versions = %#v", cfg.ExpectedVersions)
+	}
+	if !reflect.DeepEqual(cfg.ExpectedExtensions, []string{"vector@0.8"}) {
+		t.Errorf("extensions = %#v", cfg.ExpectedExtensions)
 	}
 }
 
@@ -138,8 +129,7 @@ func TestParseConfigInvalid(t *testing.T) {
 	}{
 		{"missing upstream", []string{"--database", "db"}, nil},
 		{"missing database", []string{"--upstream", "postgres://u:p@localhost/db"}, nil},
-		{"bad wait period env", []string{"--upstream", "postgres://u:p@localhost/db", "--database", "db"}, []string{"WAIT_PERIOD_SECONDS=abc"}},
-		{"negative wait period", []string{"--upstream", "x", "--database", "db", "--wait-period-seconds", "-1"}, nil},
+		{"empty output dir env", []string{"--upstream", "x", "--database", "db"}, []string{"OUTPUT_DIR="}},
 		{"bad bool env", []string{"--upstream", "x", "--database", "db"}, []string{"USE_DOT_ENV=maybe"}},
 		{"malformed template", []string{"--upstream", "x", "--database", "db", "--env-template", "NOEQUALS"}, nil},
 		{"duplicate template", []string{"--upstream", "x", "--database", "db", "--env-template", "A=1", "--env-template", "A=2"}, nil},

@@ -32,24 +32,21 @@ func run(ctx context.Context, args, environ []string, dbenv []byte) error {
 		return fmt.Errorf("dbenv binary is not embedded; build with -tags embed_dbenv")
 	}
 
-	requirement, err := render.Analyze(cfg.templates)
+	prepared, err := render.Prepare(cfg.templates)
 	if err != nil {
 		return err
 	}
-	defaultDBURL := len(cfg.templates) == 0
-	if defaultDBURL {
-		requirement.ReadWrite = true
-	}
+	requirement := prepared.Requirement()
 
 	result, err := initialize.Run(ctx, initialize.Config{
-		Upstream:           cfg.upstream,
-		ExpectedVersions:   cfg.expectedVersions,
-		ExpectedExtensions: cfg.expectedExtensions,
-		WaitPeriod:         cfg.waitPeriod,
-		WaitTimeout:        cfg.waitTimeout,
-		Database:           cfg.database,
-		Username:           cfg.username,
-		ROUsername:         cfg.roUsername,
+		Upstream:           cfg.Upstream,
+		ExpectedVersions:   cfg.ExpectedVersions,
+		ExpectedExtensions: cfg.ExpectedExtensions,
+		WaitPeriod:         cfg.WaitPeriod,
+		WaitTimeout:        cfg.WaitTimeout,
+		Database:           cfg.Database,
+		Username:           cfg.Username,
+		ROUsername:         cfg.ROUsername,
 		NeedReadWrite:      requirement.ReadWrite,
 		NeedReadOnly:       requirement.ReadOnly,
 	})
@@ -67,14 +64,9 @@ func run(ctx context.Context, args, environ []string, dbenv []byte) error {
 		Database:   result.Database,
 	}
 
-	var assignments []render.Assignment
-	if defaultDBURL {
-		assignments = []render.Assignment{{Name: "DB_URL", Value: render.DBURL(values)}}
-	} else {
-		assignments, err = render.Render(cfg.templates, values)
-		if err != nil {
-			return err
-		}
+	assignments, err := prepared.Render(values)
+	if err != nil {
+		return err
 	}
 
 	files, err := buildFiles(cfg, assignments, dbenv)

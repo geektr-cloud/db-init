@@ -17,27 +17,22 @@ import (
 
 func baseConfig() Config {
 	return Config{
-		Upstream: "postgres://admin:admin@localhost:5432/postgres",
-		Database: "appdb",
+		Upstream:    "postgres://admin:admin@localhost:5432/postgres",
+		Database:    "appdb",
+		Username:    "appdb",
+		ROUsername:  "appdb-ro",
+		WaitPeriod:  time.Second,
+		WaitTimeout: 30 * time.Second,
 	}
 }
 
-func TestNormalizeDefaults(t *testing.T) {
+func TestNormalizeAcceptsResolvedConfig(t *testing.T) {
 	cfg, err := baseConfig().normalize()
 	if err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if cfg.Username != "appdb" {
-		t.Errorf("Username = %q", cfg.Username)
-	}
-	if cfg.ROUsername != "appdb-ro" {
-		t.Errorf("ROUsername = %q", cfg.ROUsername)
-	}
-	if cfg.WaitPeriod != time.Second {
-		t.Errorf("WaitPeriod = %s", cfg.WaitPeriod)
-	}
-	if cfg.WaitTimeout != 30*time.Second {
-		t.Errorf("WaitTimeout = %s", cfg.WaitTimeout)
+	if cfg.Username != "appdb" || cfg.ROUsername != "appdb-ro" {
+		t.Errorf("roles = %q/%q", cfg.Username, cfg.ROUsername)
 	}
 }
 
@@ -48,12 +43,16 @@ func TestNormalizeValidation(t *testing.T) {
 	}{
 		{"missing upstream", func(c *Config) { c.Upstream = "" }},
 		{"missing database", func(c *Config) { c.Database = "" }},
-		{"nul database", func(c *Config) { c.Database = "a\x00b"; c.Username = ""; c.ROUsername = "" }},
+		{"nul database", func(c *Config) { c.Database = "a\x00b" }},
 		{"nul username", func(c *Config) { c.Username = "a\x00b" }},
 		{"nul ro username", func(c *Config) { c.ROUsername = "a\x00b" }},
 		{"negative wait period", func(c *Config) { c.WaitPeriod = -time.Second }},
 		{"negative wait timeout", func(c *Config) { c.WaitTimeout = -time.Second }},
-		{"same roles", func(c *Config) { c.NeedReadWrite = true; c.NeedReadOnly = true; c.ROUsername = c.Database }},
+		{"zero wait period", func(c *Config) { c.WaitPeriod = 0 }},
+		{"zero wait timeout", func(c *Config) { c.WaitTimeout = 0 }},
+		{"missing read-write username", func(c *Config) { c.NeedReadWrite = true; c.Username = "" }},
+		{"missing read-only username", func(c *Config) { c.NeedReadOnly = true; c.ROUsername = "" }},
+		{"same roles", func(c *Config) { c.NeedReadWrite = true; c.NeedReadOnly = true; c.ROUsername = c.Username }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

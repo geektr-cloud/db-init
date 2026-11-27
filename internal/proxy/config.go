@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/geektr-cloud/db-init/internal/pgconfig"
 )
 
 // Config is the fully resolved pg-proxy configuration. Flag values override
@@ -68,22 +70,14 @@ func ParseConfig(args []string, lookupEnv func(string) (string, bool), stderr io
 		fs.PrintDefaults()
 	}
 
-	upstream := fs.String("upstream", "", "upstream PostgreSQL connection string (env UPSTREAM, required)")
-	database := fs.String("database", "", "target database name (env DATABASE, required)")
-	username := fs.String("username", "", "read-write role name (env USERNAME, default DATABASE)")
-	roUsername := fs.String("ro-username", "", "read-only role name (env RO_USERNAME, default <USERNAME>-ro)")
+	var commonFlags pgconfig.Flags
+	commonFlags.Register(fs)
+
 	fwdRW := fs.Bool("fwd-rw", false, "serve the read-write endpoint (env FWD_RW, default true)")
 	fwdRO := fs.Bool("fwd-ro", false, "serve the read-only endpoint (env FWD_RO, default false)")
 	port := fs.Uint64("port", 0, "read-write listener port (env PORT, default 5432)")
 	roPort := fs.Uint64("ro-port", 0, "read-only listener port (env RO_PORT, default 6543)")
 	probePort := fs.Uint64("probe-port", 0, "readiness probe listener port (env PROBE_PORT, default 7654)")
-	waitPeriod := fs.Float64("wait-period-seconds", 0, "initialization retry period in seconds (env WAIT_PERIOD_SECONDS, default 1)")
-	waitTimeout := fs.Float64("wait-timeout-seconds", 0, "initialization retry timeout in seconds (env WAIT_TIMEOUT_SECONDS, default 30)")
-
-	var flagVersions listFlag
-	var flagExtensions listFlag
-	fs.Var(&flagVersions, "expected-versions", "comma-separated acceptable server version prefixes; repeatable (env EXPECTED_VERSIONS)")
-	fs.Var(&flagExtensions, "expected-extensions", "comma-separated extension or extension@version items; repeatable (env EXPECTED_EXTENSIONS)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -93,12 +87,12 @@ func ParseConfig(args []string, lookupEnv func(string) (string, bool), stderr io
 	}
 
 	set := make(map[string]bool)
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	fs.Visit(func(entry *flag.Flag) { set[entry.Name] = true })
 
-	upstreamValue := effectiveString(set, "upstream", *upstream, env, "UPSTREAM", "")
-	databaseValue := effectiveString(set, "database", *database, env, "DATABASE", "")
-	usernameValue := effectiveString(set, "username", *username, env, "USERNAME", "")
-	roUsernameValue := effectiveString(set, "ro-username", *roUsername, env, "RO_USERNAME", "")
+	common, err := commonFlags.Resolve(fs, env)
+	if err != nil {
+		return Config{}, err
+	}
 
 	fwdRWValue, err := effectiveBool(set, "fwd-rw", *fwdRW, env, "FWD_RW", true)
 	if err != nil {
@@ -122,49 +116,19 @@ func ParseConfig(args []string, lookupEnv func(string) (string, bool), stderr io
 		return Config{}, err
 	}
 
-	waitPeriodValue, err := effectiveSeconds(set, "wait-period-seconds", *waitPeriod, env, "WAIT_PERIOD_SECONDS", time.Second)
-	if err != nil {
-		return Config{}, err
-	}
-	waitTimeoutValue, err := effectiveSeconds(set, "wait-timeout-seconds", *waitTimeout, env, "WAIT_TIMEOUT_SECONDS", 30*time.Second)
-	if err != nil {
-		return Config{}, err
-	}
-
-	versions := flagVersions.values
-	if !flagVersions.set {
-		versions = splitList(effectiveString(set, "expected-versions", "", env, "EXPECTED_VERSIONS", ""))
-	}
-	extensions := flagExtensions.values
-	if !flagExtensions.set {
-		extensions = splitList(effectiveString(set, "expected-extensions", "", env, "EXPECTED_EXTENSIONS", ""))
-	}
-
-	if upstreamValue == "" {
-		return Config{}, errors.New("UPSTREAM is required")
-	}
-	if databaseValue == "" {
-		return Config{}, errors.New("DATABASE is required")
-	}
-	if usernameValue == "" {
-		usernameValue = databaseValue
-	}
-	if roUsernameValue == "" {
-		roUsernameValue = usernameValue + "-ro"
-	}
 	if !fwdRWValue && !fwdROValue {
 		return Config{}, errors.New("at least one of FWD_RW or FWD_RO must be enabled")
 	}
 
 	return Config{
-		Upstream:           upstreamValue,
-		Database:           databaseValue,
-		ExpectedVersions:   versions,
-		ExpectedExtensions: extensions,
-		WaitPeriod:         waitPeriodValue,
-		WaitTimeout:        waitTimeoutValue,
-		Username:           usernameValue,
-		ROUsername:         roUsernameValue,
+		Upstream:           common.Upstream,
+		Database:           common.Database,
+		ExpectedVersions:   common.ExpectedVersions,
+		ExpectedExtensions: common.ExpectedExtensions,
+		WaitPeriod:         common.WaitPeriod,
+		WaitTimeout:        common.WaitTimeout,
+		Username:           common.Username,
+		ROUsername:         common.ROUsername,
 		FwdRW:              fwdRWValue,
 		FwdRO:              fwdROValue,
 		Port:               portValue,
@@ -174,16 +138,6 @@ func ParseConfig(args []string, lookupEnv func(string) (string, bool), stderr io
 }
 
 type envFunc func(string) (string, bool)
-
-func effectiveString(set map[string]bool, flagName, flagValue string, env envFunc, envName, fallback string) string {
-	if set[flagName] {
-		return flagValue
-	}
-	if value, ok := env(envName); ok {
-		return value
-	}
-	return fallback
-}
 
 func effectiveBool(set map[string]bool, flagName string, flagValue bool, env envFunc, envName string, fallback bool) (bool, error) {
 	if set[flagName] {
@@ -220,68 +174,4 @@ func checkedPort(name string, value uint64) (uint16, error) {
 		return 0, fmt.Errorf("%s must be a port number between 0 and 65535", name)
 	}
 	return uint16(value), nil
-}
-
-func effectiveSeconds(set map[string]bool, flagName string, flagValue float64, env envFunc, envName string, fallback time.Duration) (time.Duration, error) {
-	if set[flagName] {
-		return secondsDuration(flagName, flagValue)
-	}
-	value, ok := env(envName)
-	if !ok {
-		return fallback, nil
-	}
-	seconds, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be a number of seconds: %w", envName, err)
-	}
-	return secondsDuration(envName, seconds)
-}
-
-func secondsDuration(name string, seconds float64) (time.Duration, error) {
-	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
-		return 0, fmt.Errorf("%s must be a non-negative number of seconds", name)
-	}
-	if seconds > float64(math.MaxInt64)/float64(time.Second) {
-		return 0, fmt.Errorf("%s is too large", name)
-	}
-	return time.Duration(seconds * float64(time.Second)), nil
-}
-
-func splitList(value string) []string {
-	if value == "" {
-		return nil
-	}
-	parts := strings.Split(value, ",")
-	result := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part != "" {
-			result = append(result, part)
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
-type listFlag struct {
-	values []string
-	set    bool
-}
-
-func (f *listFlag) String() string {
-	if f == nil {
-		return ""
-	}
-	return strings.Join(f.values, ",")
-}
-
-func (f *listFlag) Set(value string) error {
-	if !f.set {
-		f.values = nil
-		f.set = true
-	}
-	f.values = append(f.values, splitList(value)...)
-	return nil
 }
